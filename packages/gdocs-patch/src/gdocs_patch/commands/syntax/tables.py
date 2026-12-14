@@ -72,7 +72,9 @@ These optional opaque strings tell the compiler which structures were retained:
 
 Keep a key when the target represents the same source object. Omit it for a new
 table, row, or cell. Keys do not need to be meaningful or globally unique.
-When duplicate keys exist, matching is deterministic.
+Repeated source row keys are matched in source order. A retained cell must
+stay in its source row. Use each known row key only as
+many times as it occurs in the source table.
 
 Columns
 -------

@@ -1,3 +1,7 @@
+from dataclasses import replace
+
+import pytest
+
 from gdocs_patch.compiler import (
     ApplyParagraphStyle,
     ApplyTableCellStyle,
@@ -18,9 +22,102 @@ from gdocs_patch.compiler import (
     TableUnit,
     TextUnit,
     UnmergeTableCells,
+    UnsupportedTransformation,
     generate_edit_script,
 )
 from gdocs_patch.models import UNSET, Color, Dimension, TableCellStyle, TableColumn
+
+
+def _styled_keyed_table() -> TableUnit:
+    styles = [
+        TableCellStyle(
+            background_color=Color(red=1, green=0, blue=0), content_alignment="TOP"
+        ),
+        TableCellStyle(
+            background_color=Color(red=0, green=0, blue=1), content_alignment="BOTTOM"
+        ),
+    ]
+    return TableUnit(
+        table_key="style-table",
+        rows=[
+            TableRowUnit(
+                row_key=f"row-{row_index}",
+                cells=[
+                    TableCellUnit(
+                        cell_key=f"cell-{row_index}-{cell_index}",
+                        content=ContentStream(
+                            items=[
+                                TextUnit(content=f"R{row_index}C{cell_index}"),
+                                ParagraphBoundary(),
+                            ]
+                        ),
+                        style=style,
+                    )
+                    for cell_index in range(2)
+                ],
+            )
+            for row_index, style in enumerate(styles, 1)
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "second_key,error",
+    [
+        (None, "cell.*belongs to a different source row"),
+        ("row-1", "row key.*used more than once"),
+    ],
+)
+def test_generate_edit_script_rejects_ambiguous_retained_row(
+    second_key: str | None, error: str
+) -> None:
+    source = _styled_keyed_table()
+    first, second = source.rows
+    target = replace(source, rows=[first, replace(second, row_key=second_key)])
+
+    with pytest.raises(UnsupportedTransformation, match=error):
+        generate_edit_script(
+            source=ContentStream(items=[source]), target=ContentStream(items=[target])
+        )
+
+
+def test_generate_edit_script_rejects_retained_cell_under_a_different_keyed_row() -> (
+    None
+):
+    source = _styled_keyed_table()
+    first, second = source.rows
+    target = replace(source, rows=[first, replace(second, cells=first.cells)])
+
+    with pytest.raises(UnsupportedTransformation, match="cell.*different source row"):
+        generate_edit_script(
+            source=ContentStream(items=[source]), target=ContentStream(items=[target])
+        )
+
+
+def test_generate_edit_script_keeps_existing_duplicate_rows_and_adds_a_new_row() -> (
+    None
+):
+    source = _styled_keyed_table()
+    first, second = source.rows
+    second = replace(second, row_key=first.row_key)
+    source = replace(source, rows=[first, second])
+    new_row = TableRowUnit(
+        cells=[
+            TableCellUnit(content=ContentStream(items=[ParagraphBoundary()]))
+            for _ in range(2)
+        ],
+    )
+    target = replace(source, rows=[first, second, new_row])
+
+    script = generate_edit_script(
+        source=ContentStream(items=[source]), target=ContentStream(items=[target])
+    )
+
+    assert script.edits == [
+        InsertTableRow(
+            table_start_index=0, row_index=1, column_index=0, insert_below=True
+        )
+    ]
 
 
 def test_generate_edit_script_inserts_a_table_column() -> None:

@@ -444,28 +444,50 @@ def generate_table_edits(
 
     # Match rows
     # ----------
-    # Group source rows by key before walking the target. Each key owns a queue
-    # because duplicate keys are allowed. Taking rows from the front preserves
-    # source order and ensures that one source row cannot be matched twice.
+    # A key can occur on several source rows. Match them in source order and
+    # use retained cell keys to check that the selected row is consistent.
     available_source_rows_by_key: dict[
         str | None,
         deque[tuple[int, TableRowUnit]],
     ] = {}
+    source_rows_by_cell_key: dict[str, set[int]] = {}
     for source_row_index, source_row_unit in enumerate(source.rows):
         available_source_rows_by_key.setdefault(
             source_row_unit.row_key,
             deque(),
         ).append((source_row_index, source_row_unit))
+        for cell in source_row_unit.cells:
+            if cell.cell_key is not None:
+                source_rows_by_cell_key.setdefault(cell.cell_key, set()).add(
+                    source_row_index
+                )
 
     source_rows_by_target: dict[int, TableRowUnit] = {}
     new_row_indices: list[int] = []
     for target_row_index, target_row_unit in enumerate(target.rows):
-        matching_source_rows = available_source_rows_by_key.get(target_row_unit.row_key)
+        row_key = target_row_unit.row_key
+        matching_source_rows = available_source_rows_by_key.get(row_key)
+        matched_source_index: int | None = None
         if matching_source_rows:
-            _source_row_index, source_row_unit = matching_source_rows.popleft()
+            matched_source_index, source_row_unit = matching_source_rows.popleft()
             source_rows_by_target[target_row_index] = source_row_unit
         else:
+            if row_key is not None and matching_source_rows is not None:
+                raise UnsupportedTransformation(
+                    f"Table row key {row_key!r} is used more than once "
+                    "without enough matching source rows."
+                )
             new_row_indices.append(target_row_index)
+
+        for cell in target_row_unit.cells:
+            if cell.cell_key is None:
+                continue
+            source_indices = source_rows_by_cell_key.get(cell.cell_key)
+            if source_indices and matched_source_index not in source_indices:
+                raise UnsupportedTransformation(
+                    f"Table cell key {cell.cell_key!r} belongs to a different source row "
+                    f"than target row {target_row_index + 1}."
+                )
 
     available_source_rows = sorted(
         (
